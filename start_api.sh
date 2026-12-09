@@ -2,7 +2,7 @@
 # ==============================================================================
 # start_api.sh — Quick-start wrapper. All settings are read from config.json.
 # Edit config.json or use the UI Settings page to change behavior.
-# Usage: ./start_api.sh [--model path] [--port port] [--gpu vulkan|nvidia|mlx]
+# Usage: ./start_api.sh [--model path] [--port port] [--mlx-port port] [--gpu vulkan|nvidia|mlx]
 # ==============================================================================
 
 cd "$(dirname "$0")" || exit 1
@@ -126,15 +126,18 @@ while [[ $# -gt 0 ]]; do
             GPU="$2"; shift 2
             ;;
         *)
-            echo "Usage: $0 [--model path] [--port port] [--gpu vulkan|nvidia|mlx]"
+            echo "Usage: $0 [--model path] [--port port] [--mlx-port port] [--gpu vulkan|nvidia|mlx]"
             exit 1
             ;;
     esac
 done
 
-# Auto-detect model: check startup.default_model, then first .gguf (Linux/Win) or .safetensors dir (macOS)
+# Select startup.default_model, then model, then the first local model.
 if [[ -z "$MODEL" ]]; then
     MODEL="$(get_config startup.default_model '')"
+fi
+if [[ -z "$MODEL" ]]; then
+    MODEL="$(get_config model '')"
 fi
 if [[ -z "$MODEL" ]]; then
     if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -158,7 +161,12 @@ fi
 echo "Model: $MODEL"
 
 # Read all settings from config.json with defaults
-PORT="${OVERRIDE_PORT:-$(get_config api_port 8090)}"
+API_PORT="${OVERRIDE_PORT:-${LUMINA_API_PORT:-$(get_config api_port 8090)}}"
+BACKEND_PORT="${OVERRIDE_MLX_PORT:-${LUMINA_MLX_PORT:-$(get_config backend_port 8091)}}"
+if [[ "$API_PORT" == "$BACKEND_PORT" ]]; then
+    echo "ERROR: API gateway and backend ports must be different." >&2
+    exit 1
+fi
 CTX_SIZE=$(get_config ctx_size 16384)
 N_GPU_LAYERS="$(resolve_gpu_layer_count "$(get_config n_gpu_layers 15)")"
 BATCH_SIZE="$(resolve_batch_size "$(get_config batch_size 256)")"
@@ -225,7 +233,8 @@ fi
 echo "Starting Lumina Edge API..."
 echo "Model: $MODEL"
 echo "GPU: $GPU"
-echo "Port: $PORT"
+echo "API port: $API_PORT"
+echo "Backend port: $BACKEND_PORT"
 
 ROOT="$(pwd)"
 RUNDIR="$ROOT/.lumina_run"
@@ -257,16 +266,16 @@ if [[ "$GPU" == "mlx" ]]; then
     SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)/scripts"
     BACKEND_LOG="$RUNDIR/mlx_backend.log"
     echo "  Starting MLX backend (log: $BACKEND_LOG)..."
-    python3 "$SCRIPTS_DIR/mlx_backend.py" --mode api --model "$MODEL" --port "$PORT" >> "$BACKEND_LOG" 2>&1 &
+    python3 "$SCRIPTS_DIR/mlx_backend.py" --mode api --model "$MODEL" --port "$BACKEND_PORT" >> "$BACKEND_LOG" 2>&1 &
     BACKEND_PID=$!
     echo "$BACKEND_PID mlx_backend" >> "$PID_FILE"
     echo "  PID: $BACKEND_PID"
 
     echo "  Waiting for MLX backend to be ready..."
     for ((attempt = 0; attempt < 60; attempt++)); do
-        health_response=$(curl -s --max-time 3 "http://127.0.0.1:$PORT/health" 2>/dev/null)
+        health_response=$(curl -s --max-time 3 "http://127.0.0.1:$BACKEND_PORT/health" 2>/dev/null)
         if echo "$health_response" | grep -q '"status":"ok"'; then
-            echo "  ✓ MLX backend ready on port $PORT"
+            echo "  ✓ MLX backend ready on port $BACKEND_PORT"
             break
         fi
         if ! kill -0 $BACKEND_PID 2>/dev/null; then
@@ -285,7 +294,7 @@ else
     echo "  Starting llama-server in background (log: $BACKEND_LOG)..."
     LLAMA_ARGS=(
         -m "$MODEL"
-        --port "$PORT"
+        --port "$BACKEND_PORT"
         --host 127.0.0.1
         --ctx-size "$CTX_SIZE"
         --n-gpu-layers "$N_GPU_LAYERS"
@@ -313,8 +322,8 @@ else
 
     echo "  Waiting for llama-server to be ready..."
     for ((attempt = 0; attempt < 30; attempt++)); do
-        if curl -s --max-time 2 "http://127.0.0.1:$PORT/v1/models" 2>/dev/null | grep -q 'model'; then
-            echo "  ✓ Backend ready on port $PORT"
+        if curl -s --max-time 2 "http://127.0.0.1:$BACKEND_PORT/v1/models" 2>/dev/null | grep -q 'model'; then
+            echo "  ✓ Backend ready on port $BACKEND_PORT"
             break
         fi
         if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
@@ -332,8 +341,8 @@ UI_DIR="$ROOT/ui"
 API_LOG="$RUNDIR/api_server.log"
 cd "$UI_DIR" || exit 1
 
-LUMINA_API_PORT="$PORT" \
-LUMINA_MLX_PORT="${OVERRIDE_MLX_PORT:-$(get_config backend_port 8091)}" \
+LUMINA_API_PORT="$API_PORT" \
+LUMINA_MLX_PORT="$BACKEND_PORT" \
 LUMINA_API_PORT_SECONDARY="$API_PORT_SECONDARY" \
 node api-server.js >> "$API_LOG" 2>&1 &
 API_PID=$!
@@ -346,7 +355,7 @@ for ((attempt = 0; attempt < 30; attempt++)); do
         echo "  ✓ API gateway ready"
         break
     fi
-    if curl -s --max-time 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q 'ok'; then
+    if curl -s --max-time 2 "http://127.0.0.1:$API_PORT/api/health" 2>/dev/null | grep -q 'ok'; then
         echo "  ✓ API gateway ready"
         break
     fi
@@ -383,7 +392,8 @@ echo "  Lumina Edge — All systems ready"
 echo "============================================================"
 echo ""
 echo "  Model:       $MODEL"
-echo "  Backend:     http://127.0.0.1:$PORT"
+echo "  Backend:     http://127.0.0.1:$BACKEND_PORT"
+echo "  API:         http://127.0.0.1:$API_PORT"
 echo "  Lumina Core: http://localhost:$UI_PORT"
 echo ""
 echo "  Logs:        $RUNDIR/"

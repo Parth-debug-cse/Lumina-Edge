@@ -95,7 +95,7 @@ chmod +x linux.sh mac.sh start_api.sh bin/llama-*
 windows.bat     # Windows
 ```
 
-Linux/macOS launchers start the backend (llama-server or MLX), API gateway, and Vite UI. Override ports with `LUMINA_API_PORT` / `LUMINA_UI_PORT`; Linux/macOS launch scripts accept `--help`. Host-wide tuning is skipped unless `LUMINA_SYSTEM_TUNING=1` is explicitly set. Linux cache dropping is a separate opt-in (`LUMINA_DROP_CACHES=1`, may require passwordless sudo); it discards reclaimable kernel caches, can slow subsequent reads, and is not a guaranteed source of additional usable RAM or inference speed. macOS selected-process cleanup and memory purge also require explicit opt-ins; review those scripts before enabling them. Do not disable swap or stop unrelated services as a benchmark optimization.
+Linux/macOS launchers start the backend (llama-server or MLX), API gateway, and Vite UI. The API gateway uses `api_port` (default 8090) and the inference backend uses `backend_port` (default 8091); `start_api.sh` accepts `--port` for the gateway and `--mlx-port` for the backend. Override the gateway and UI ports with `LUMINA_API_PORT` / `LUMINA_UI_PORT`. Linux/macOS launch scripts accept `--help`. Host-wide tuning is skipped unless `LUMINA_SYSTEM_TUNING=1` is explicitly set. Linux cache dropping is a separate opt-in (`LUMINA_DROP_CACHES=1`, may require passwordless sudo); it discards reclaimable kernel caches, can slow subsequent reads, and is not a guaranteed source of additional usable RAM or inference speed. macOS selected-process cleanup and memory purge also require explicit opt-ins; review those scripts before enabling them. Do not disable swap or stop unrelated services as a benchmark optimization.
 
 **Windows — backend only:**
 
